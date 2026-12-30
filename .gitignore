@@ -1,0 +1,48 @@
+# Compiled binary and build output
+/teletui
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+
+# Test, coverage, and profiling output
+*.out
+coverage.*
+*.prof
+*.pprof
+*.trace
+
+# Local runtime data (credentials, session, cache, logs)
+config.json
+session.json
+*.session
+peers.db
+*.db
+*.db.lock
+*.log
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Editors and IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.code-workspace
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
