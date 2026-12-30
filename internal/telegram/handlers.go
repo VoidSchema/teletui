@@ -51,4 +51,45 @@ func (b *Bridge) registerDispatcher(d tg.UpdateDispatcher) {
 		}
 		return enqueue(ctx, e, u.Message, true)
 	})
+
+	enqueueTyping := func(ctx context.Context, e tg.Entities, peer PeerKey, from tg.PeerClass, action tg.SendMessageActionClass) error {
+		name, ok := typingActionName(action)
+		if !ok {
+			return nil
+		}
+		senderKey, ok := peerKeyFromPeer(from)
+		if !ok {
+			senderKey = peer
+		}
+		return b.postEvent(ctx, typingEvent{
+			peer:      peer,
+			senderKey: senderKey,
+			senderID:  senderKey.ID,
+			action:    name,
+			active:    name != "cancel",
+			entities:  e,
+		})
+	}
+	d.OnUserTyping(func(ctx context.Context, e tg.Entities, u *tg.UpdateUserTyping) error {
+		if u == nil || u.UserID == 0 {
+			return nil
+		}
+		peer := PeerKey{Type: PeerUser, ID: u.UserID}
+		from := tg.PeerClass(&tg.PeerUser{UserID: u.UserID})
+		return enqueueTyping(ctx, e, peer, from, u.Action)
+	})
+	d.OnChatUserTyping(func(ctx context.Context, e tg.Entities, u *tg.UpdateChatUserTyping) error {
+		if u == nil || u.ChatID == 0 {
+			return nil
+		}
+		peer := PeerKey{Type: PeerChat, ID: u.ChatID}
+		return enqueueTyping(ctx, e, peer, u.FromID, u.Action)
+	})
+	d.OnChannelUserTyping(func(ctx context.Context, e tg.Entities, u *tg.UpdateChannelUserTyping) error {
+		if u == nil || u.ChannelID == 0 {
+			return nil
+		}
+		peer := PeerKey{Type: PeerChannel, ID: u.ChannelID}
+		return enqueueTyping(ctx, e, peer, u.FromID, u.Action)
+	})
 }

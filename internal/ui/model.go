@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	historyPageSize = 30
-	rpcTimeout      = 45 * time.Second
-	inputRows       = 3
-	defaultWidth    = 80
-	defaultHeight   = 24
+	historyPageSize        = 30
+	rpcTimeout             = 45 * time.Second
+	inputRows              = 3
+	defaultWidth           = 80
+	defaultHeight          = 24
+	typingTTL              = 6 * time.Second
+	outgoingTypingInterval = 4 * time.Second
 )
 
 type phase int
@@ -91,6 +93,13 @@ type conversation struct {
 	err            string
 }
 
+type typingEntry struct {
+	senderID   int64
+	senderName string
+	action     string
+	updated    time.Time
+}
+
 func (c *conversation) lastPositiveID() int {
 	maxID := 0
 	for _, msg := range c.messages {
@@ -148,6 +157,12 @@ type Model struct {
 	notice      string
 	noticeIsErr bool
 
+	typing       map[telegram.PeerKey]map[int64]typingEntry
+	typingGen    int
+	lastTypingAt time.Time
+	typingPeer   telegram.PeerKey
+	typingSent   bool
+
 	confirmLogout bool
 	loggingOut    bool
 }
@@ -159,6 +174,7 @@ func NewModel(ctrl Controller, start Starter) *Model {
 		start:     start,
 		conn:      telegram.ConnConnecting,
 		convs:     make(map[telegram.PeerKey]*conversation),
+		typing:    make(map[telegram.PeerKey]map[int64]typingEntry),
 		credAppID: newCredentialInput("1234567", 12),
 		credHash:  newCredentialInput("0123456789abcdef0123456789abcdef", 64),
 		authInput: newAuthInput(),
@@ -338,6 +354,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleConnection(msg.State)
 	case MessagesMsg:
 		return m.handleMessages(msg.Messages)
+	case TypingMsg:
+		return m.handleTyping(msg.Event)
+	case typingTickMsg:
+		return m.handleTypingTick(msg)
 	case ErrorMsg:
 		m.notice = msg.Text
 		m.noticeIsErr = true
@@ -385,6 +405,9 @@ func (m *Model) forwardNonKey(msg tea.Msg) tea.Cmd {
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
 			cmds = append(cmds, cmd)
+			if _, ok := msg.(tea.PasteMsg); ok {
+				cmds = append(cmds, m.maybeTypingCmd())
+			}
 		}
 	}
 	return tea.Batch(cmds...)
@@ -572,6 +595,14 @@ func (m *Model) handleAuthResult(err error) (tea.Model, tea.Cmd) {
 func (m *Model) handleConnection(state telegram.ConnectionState) (tea.Model, tea.Cmd) {
 	old := m.conn
 	m.conn = state
+	if state != telegram.ConnReady && len(m.typing) > 0 {
+		hadSelected := len(m.activeTypers(m.selected)) > 0
+		m.typing = make(map[telegram.PeerKey]map[int64]typingEntry)
+		m.typingGen++
+		if hadSelected && m.phase == phaseChat && m.selected != (telegram.PeerKey{}) {
+			m.refreshViewportResize(m.vp.AtBottom())
+		}
+	}
 	if state == telegram.ConnReady && old != telegram.ConnReady && m.phase == phaseChat && m.ctrl != nil && !m.loadingDialogs {
 		m.loadingDialogs = true
 		return m, loadDialogsCmd(m.ctrl)
@@ -632,11 +663,15 @@ func (m *Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) setFocus(f focusArea) tea.Cmd {
+	leavingInput := m.focus == focusInput && f != focusInput
 	m.focus = f
 	if f == focusInput {
 		return m.input.Focus()
 	}
 	m.input.Blur()
+	if leavingInput {
+		return m.cancelTypingCmd()
+	}
 	return nil
 }
 
@@ -743,12 +778,15 @@ func (m *Model) selectPeer(peer telegram.PeerKey) tea.Cmd {
 	}
 	changed := peer != m.selected
 	m.selected = peer
+	var cmds []tea.Cmd
 	if changed {
 		m.notice = ""
 		m.noticeIsErr = false
+		if cmd := m.cancelTypingCmd(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 	conv := m.convFor(peer)
-	var cmds []tea.Cmd
 	if !conv.loaded && !conv.initialLoading {
 		cmds = append(cmds, m.startHistoryLoad(peer, 0))
 	}
@@ -817,7 +855,58 @@ func (m *Model) handleInputKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
-	return m, cmd
+	return m, tea.Batch(cmd, m.maybeTypingCmd())
+}
+
+func (m *Model) maybeTypingCmd() tea.Cmd {
+	if m.phase != phaseChat || m.focus != focusInput || m.ctrl == nil || m.selected == (telegram.PeerKey{}) {
+		return nil
+	}
+	if strings.TrimSpace(m.input.Value()) == "" {
+		return m.cancelTypingCmd()
+	}
+	if m.typingSent && m.typingPeer == m.selected && time.Since(m.lastTypingAt) < outgoingTypingInterval {
+		return nil
+	}
+	var stalePeer telegram.PeerKey
+	if m.typingSent && m.typingPeer != m.selected {
+		stalePeer = m.typingPeer
+	}
+	m.typingPeer = m.selected
+	m.lastTypingAt = time.Now()
+	m.typingSent = true
+	ctrl := m.ctrl
+	peer := m.selected
+	return func() tea.Msg {
+		if stalePeer != (telegram.PeerKey{}) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = ctrl.SendTyping(ctx, stalePeer, "cancel")
+			cancel()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = ctrl.SendTyping(ctx, peer, "typing")
+		return nil
+	}
+}
+
+func (m *Model) cancelTypingCmd() tea.Cmd {
+	if !m.typingSent || m.ctrl == nil || m.typingPeer == (telegram.PeerKey{}) {
+		m.typingSent = false
+		m.lastTypingAt = time.Time{}
+		return nil
+	}
+	ctrl := m.ctrl
+	peer := m.typingPeer
+	m.typingSent = false
+	m.lastTypingAt = time.Time{}
+	m.typingPeer = telegram.PeerKey{}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = ctrl.SendTyping(ctx, peer, "cancel")
+		return nil
+	}
 }
 
 func (m *Model) submitMessage() tea.Cmd {
@@ -844,6 +933,9 @@ func (m *Model) submitMessage() tea.Cmd {
 	})
 	m.input.Reset()
 	m.input.SetHeight(inputRows)
+	m.typingSent = false
+	m.lastTypingAt = time.Time{}
+	m.typingPeer = telegram.PeerKey{}
 	if d := m.dialogByKey(peer); d != nil {
 		d.LastMessage = text
 		d.LastFrom = "You"
@@ -872,6 +964,9 @@ func (m *Model) handleMessages(msgs []telegram.Message) (tea.Model, tea.Cmd) {
 	needRead := false
 	readMaxID := 0
 	for _, msg := range msgs {
+		if !msg.Edited {
+			m.clearTypingForMessage(msg)
+		}
 		idx := m.dialogIndex(msg.Peer)
 		if idx < 0 {
 			m.dialogs = append(m.dialogs, telegram.Dialog{
@@ -928,6 +1023,130 @@ func (m *Model) handleMessages(msgs []telegram.Message) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) handleTyping(ev telegram.TypingEvent) (tea.Model, tea.Cmd) {
+	if m.phase != phaseChat || ev.Peer == (telegram.PeerKey{}) {
+		return m, nil
+	}
+	if m.typing == nil {
+		m.typing = make(map[telegram.PeerKey]map[int64]typingEntry)
+	}
+	if ev.Active {
+		if ev.Action == "" {
+			ev.Action = "typing"
+		}
+		if ev.SenderName == "" {
+			ev.SenderName = "Someone"
+		}
+		if m.typing[ev.Peer] == nil {
+			m.typing[ev.Peer] = make(map[int64]typingEntry)
+		}
+		m.typing[ev.Peer][ev.SenderID] = typingEntry{
+			senderID:   ev.SenderID,
+			senderName: ev.SenderName,
+			action:     ev.Action,
+			updated:    time.Now(),
+		}
+	} else if entries := m.typing[ev.Peer]; entries != nil {
+		delete(entries, ev.SenderID)
+		if len(entries) == 0 {
+			delete(m.typing, ev.Peer)
+		}
+	}
+	m.pruneTyping(time.Now())
+	if ev.Peer == m.selected {
+		m.refreshViewportResize(m.vp.AtBottom())
+	}
+	return m, m.scheduleTypingTick()
+}
+
+func (m *Model) handleTypingTick(msg typingTickMsg) (tea.Model, tea.Cmd) {
+	if msg.gen != m.typingGen {
+		return m, nil
+	}
+	removed := m.pruneTyping(time.Now())
+	if removed && m.phase == phaseChat && m.selected != (telegram.PeerKey{}) {
+		m.refreshViewportResize(m.vp.AtBottom())
+	}
+	return m, m.scheduleTypingTick()
+}
+
+func (m *Model) pruneTyping(now time.Time) bool {
+	removed := false
+	for peer, entries := range m.typing {
+		for id, entry := range entries {
+			if now.Sub(entry.updated) >= typingTTL {
+				delete(entries, id)
+				removed = true
+			}
+		}
+		if len(entries) == 0 {
+			delete(m.typing, peer)
+		}
+	}
+	return removed
+}
+
+func (m *Model) activeTypers(peer telegram.PeerKey) []typingEntry {
+	entries := m.typing[peer]
+	if len(entries) == 0 {
+		return nil
+	}
+	now := time.Now()
+	out := make([]typingEntry, 0, len(entries))
+	for _, entry := range entries {
+		if now.Sub(entry.updated) < typingTTL {
+			out = append(out, entry)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].senderName != out[j].senderName {
+			return out[i].senderName < out[j].senderName
+		}
+		return out[i].senderID < out[j].senderID
+	})
+	return out
+}
+
+func (m *Model) scheduleTypingTick() tea.Cmd {
+	var earliest time.Time
+	for _, entries := range m.typing {
+		for _, entry := range entries {
+			expiry := entry.updated.Add(typingTTL)
+			if earliest.IsZero() || expiry.Before(earliest) {
+				earliest = expiry
+			}
+		}
+	}
+	if earliest.IsZero() {
+		return nil
+	}
+	delay := time.Until(earliest)
+	if delay < 10*time.Millisecond {
+		delay = 10 * time.Millisecond
+	}
+	m.typingGen++
+	gen := m.typingGen
+	return tea.Tick(delay, func(time.Time) tea.Msg { return typingTickMsg{gen: gen} })
+}
+
+func (m *Model) clearTypingForMessage(msg telegram.Message) {
+	if msg.Out || len(m.typing) == 0 {
+		return
+	}
+	entries := m.typing[msg.Peer]
+	if len(entries) == 0 {
+		return
+	}
+	if msg.Peer.Type == telegram.PeerUser {
+		delete(m.typing, msg.Peer)
+		return
+	}
+	delete(entries, msg.SenderID)
+	if len(entries) == 0 {
+		delete(m.typing, msg.Peer)
+	}
 }
 
 func addOrUpdateMessage(msgs []telegram.Message, msg telegram.Message) []telegram.Message {

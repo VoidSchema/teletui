@@ -59,6 +59,11 @@ func (s *programSink) Messages(_ context.Context, messages []telegram.Message) {
 	s.send(ui.MessagesMsg{Messages: messages})
 }
 
+// Typing forwards typing and activity updates for a peer.
+func (s *programSink) Typing(_ context.Context, event telegram.TypingEvent) {
+	s.send(ui.TypingMsg{Event: event})
+}
+
 // Error surfaces an asynchronous bridge failure in the UI status area.
 func (s *programSink) Error(_ context.Context, message string) {
 	s.send(ui.ErrorMsg{Text: message})

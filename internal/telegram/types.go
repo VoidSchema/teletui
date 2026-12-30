@@ -88,6 +88,15 @@ type HistoryResult struct {
 	HasMore  bool
 }
 
+// TypingEvent reports that a peer is typing, recording, uploading, or idle.
+type TypingEvent struct {
+	Peer       PeerKey
+	SenderID   int64
+	SenderName string
+	Action     string
+	Active     bool
+}
+
 // ConnectionState is the transport state shown in the status bar.
 type ConnectionState int
 
@@ -138,6 +147,7 @@ type Sink interface {
 	AuthResult(ctx context.Context, err error)
 	Connection(ctx context.Context, state ConnectionState)
 	Messages(ctx context.Context, messages []Message)
+	Typing(ctx context.Context, event TypingEvent)
 	Error(ctx context.Context, message string)
 }
 
@@ -155,6 +165,9 @@ func (NopSink) Connection(context.Context, ConnectionState) {}
 
 // Messages discards the messages.
 func (NopSink) Messages(context.Context, []Message) {}
+
+// Typing discards the typing event.
+func (NopSink) Typing(context.Context, TypingEvent) {}
 
 // Error discards the error text.
 func (NopSink) Error(context.Context, string) {}

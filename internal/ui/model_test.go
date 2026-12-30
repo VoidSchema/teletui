@@ -11,6 +11,7 @@ import (
 
 	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/deira/teletui/internal/telegram"
 )
@@ -42,9 +43,17 @@ type fakeController struct {
 	sendCalls []sentCall
 	sendFn    func(peer telegram.PeerKey, text string) (telegram.Message, error)
 
+	typingCalls []typingCall
+	typingFn    func(peer telegram.PeerKey, action string) error
+
 	readCalls   []readCall
 	logoutCalls int
 	logoutErr   error
+}
+
+type typingCall struct {
+	peer   telegram.PeerKey
+	action string
 }
 
 func (f *fakeController) LoadDialogs(context.Context) ([]telegram.Dialog, error) {
@@ -69,6 +78,14 @@ func (f *fakeController) SendMessage(_ context.Context, peer telegram.PeerKey, t
 		return f.sendFn(peer, text)
 	}
 	return telegram.Message{ID: 900 + len(f.sendCalls), Peer: peer, Out: true, Text: text, SenderName: "You", Date: time.Unix(1700000000, 0)}, nil
+}
+
+func (f *fakeController) SendTyping(_ context.Context, peer telegram.PeerKey, action string) error {
+	f.typingCalls = append(f.typingCalls, typingCall{peer: peer, action: action})
+	if f.typingFn != nil {
+		return f.typingFn(peer, action)
+	}
+	return nil
 }
 
 func (f *fakeController) MarkRead(_ context.Context, peer telegram.PeerKey, maxID int) error {
@@ -411,6 +428,189 @@ func TestChatLoadsDialogsAndHistory(t *testing.T) {
 		if !strings.Contains(view.Content, want) {
 			t.Errorf("chat view missing %q", want)
 		}
+	}
+}
+
+func TestChatBubblesDistinguishOwnAndOtherMessages(t *testing.T) {
+	ctrl := &fakeController{dialogs: baseDialogs()}
+	now := time.Now()
+	ctrl.historyFn = func(req telegram.HistoryRequest) (telegram.HistoryResult, error) {
+		return telegram.HistoryResult{Peer: req.Peer, Messages: []telegram.Message{
+			{ID: 1, Peer: peerAlice, PeerTitle: "Alice", SenderName: "Alice", Text: "hello from Alice", Date: now.Add(-2 * time.Minute)},
+			{ID: 2, Peer: peerAlice, PeerTitle: "Alice", Out: true, SenderName: "You", Text: "reply from me", Date: now.Add(-time.Minute)},
+			{ID: 3, Peer: peerAlice, PeerTitle: "Alice", SenderName: "Alice", Text: "long message " + strings.Repeat("word ", 30), Edited: true, Date: now},
+			{ID: -1, Peer: peerAlice, PeerTitle: "Alice", Out: true, SenderName: "You", Text: "still sending", Date: now},
+		}}, nil
+	}
+	m := chatModel(t, ctrl)
+
+	plain := ansi.Strip(m.renderMessages())
+	if !strings.Contains(plain, "Today") {
+		t.Errorf("chat missing date separator: %q", plain)
+	}
+	if !strings.Contains(plain, "sending…") || !strings.Contains(plain, "(edited)") {
+		t.Errorf("message status markers missing: %q", plain)
+	}
+	ownLeading, otherLeading := -1, -1
+	for _, line := range strings.Split(plain, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		switch {
+		case strings.HasPrefix(trimmed, "You"):
+			ownLeading = len(line) - len(trimmed)
+		case strings.HasPrefix(trimmed, "Alice") && otherLeading < 0:
+			otherLeading = len(line) - len(trimmed)
+		}
+	}
+	if otherLeading != 1 {
+		t.Errorf("incoming bubble leading spaces = %d, want 1", otherLeading)
+	}
+	if ownLeading <= otherLeading {
+		t.Errorf("own bubble leading spaces = %d, want more than incoming %d", ownLeading, otherLeading)
+	}
+
+	for _, width := range []int{100, 44, 20} {
+		resize(t, m, width, 24)
+		cw := m.contentWidth()
+		for _, line := range strings.Split(m.renderMessages(), "\n") {
+			if w := ansi.StringWidth(line); w > cw {
+				t.Errorf("width %d: line width %d exceeds content width %d: %q", width, w, cw, ansi.Strip(line))
+			}
+		}
+	}
+}
+
+func TestTypingIndicatorShowsAndExpires(t *testing.T) {
+	ctrl := &fakeController{dialogs: baseDialogs()}
+	m := chatModel(t, ctrl)
+
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerAlice, SenderID: 1, SenderName: "Alice", Action: "typing", Active: true,
+	}})
+	plain := ansi.Strip(m.renderMessages())
+	if !strings.Contains(plain, "Alice is typing…") {
+		t.Errorf("typing indicator missing: %q", plain)
+	}
+
+	// A different action replaces the verb.
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerAlice, SenderID: 1, SenderName: "Alice", Action: "record_audio", Active: true,
+	}})
+	plain = ansi.Strip(m.renderMessages())
+	if !strings.Contains(plain, "Alice is recording a voice message…") {
+		t.Errorf("record indicator missing: %q", plain)
+	}
+
+	// Multiple typers collapse into one line.
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerAlice, SenderID: 2, SenderName: "Bob", Action: "typing", Active: true,
+	}})
+	plain = ansi.Strip(m.renderMessages())
+	if !strings.Contains(plain, "Alice and Bob are recording voice messages…") &&
+		!strings.Contains(plain, "Alice and Bob are typing…") {
+		t.Errorf("multi-typer indicator missing: %q", plain)
+	}
+
+	// A cancel update removes one typer; the other stays visible.
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerAlice, SenderID: 2, SenderName: "Bob", Active: false,
+	}})
+	plain = ansi.Strip(m.renderMessages())
+	if strings.Contains(plain, "Bob") {
+		t.Errorf("cancelled typer still shown: %q", plain)
+	}
+	if !strings.Contains(plain, "Alice") {
+		t.Errorf("remaining typer dropped: %q", plain)
+	}
+
+	// An incoming message from the typer clears the indicator for user chats.
+	m.Update(MessagesMsg{Messages: []telegram.Message{{
+		ID: 99, Peer: peerAlice, PeerTitle: "Alice", SenderID: 1, SenderName: "Alice",
+		Text: "hello", Date: time.Unix(1700000400, 0),
+	}}})
+	plain = ansi.Strip(m.renderMessages())
+	if strings.Contains(plain, "typing") {
+		t.Errorf("indicator survived incoming message: %q", plain)
+	}
+
+	// A typing event for another peer never shows in the selected chat.
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerBob, SenderID: 2, SenderName: "Bob", Action: "typing", Active: true,
+	}})
+	plain = ansi.Strip(m.renderMessages())
+	if strings.Contains(plain, "Bob is typing") {
+		t.Errorf("other-peer indicator leaked into chat: %q", plain)
+	}
+}
+
+func TestTypingIndicatorExpiresAfterTTL(t *testing.T) {
+	ctrl := &fakeController{dialogs: baseDialogs()}
+	m := chatModel(t, ctrl)
+
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerAlice, SenderID: 1, SenderName: "Alice", Action: "typing", Active: true,
+	}})
+	if !strings.Contains(ansi.Strip(m.renderMessages()), "Alice is typing…") {
+		t.Fatal("indicator missing before expiry")
+	}
+
+	// Force the entry to be stale, then drive the tick the model scheduled.
+	for _, entries := range m.typing {
+		for id := range entries {
+			entries[id] = typingEntry{senderID: entries[id].senderID, senderName: entries[id].senderName, action: entries[id].action, updated: time.Now().Add(-typingTTL)}
+		}
+	}
+	m.Update(typingTickMsg{gen: m.typingGen})
+	if plain := ansi.Strip(m.renderMessages()); strings.Contains(plain, "typing") {
+		t.Errorf("indicator survived TTL tick: %q", plain)
+	}
+}
+
+func TestOwnTypingSentWhileComposing(t *testing.T) {
+	ctrl := &fakeController{dialogs: baseDialogs()}
+	m := chatModel(t, ctrl)
+
+	m.setFocus(focusInput)
+	_, cmd := m.Update(keyOf('h'))
+	pump(t, m, cmd, 20)
+	if got := len(ctrl.typingCalls); got != 1 {
+		t.Fatalf("typing RPC calls = %d, want 1 after first keystroke", got)
+	}
+	if ctrl.typingCalls[0].action != "typing" || ctrl.typingCalls[0].peer != peerAlice {
+		t.Errorf("first typing call = %+v, want typing on %v", ctrl.typingCalls[0], peerAlice)
+	}
+
+	// Typing again inside the throttle window does not fire another RPC.
+	typeText(t, m, " there")
+	if len(ctrl.typingCalls) != 1 {
+		t.Errorf("typing RPC repeated inside throttle window: %+v", ctrl.typingCalls)
+	}
+
+	// Sending the message resets state and fires cancel.
+	if cmd := m.submitMessage(); cmd == nil {
+		t.Fatal("submitMessage returned nil command")
+	}
+	pump(t, m, nil, 1)
+	found := false
+	for _, c := range ctrl.typingCalls {
+		if c.action == "cancel" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no cancel after send: %+v", ctrl.typingCalls)
+	}
+
+	// Emptying the input sends cancel as well.
+	m.setFocus(focusInput)
+	typeText(t, m, "x")
+	for range 30 {
+		m.Update(specialKey(rune(tea.KeyBackspace), 0))
+	}
+	if len(ctrl.typingCalls) < 3 {
+		t.Fatalf("expected cancel on emptied input, got %+v", ctrl.typingCalls)
+	}
+	if last := ctrl.typingCalls[len(ctrl.typingCalls)-1]; last.action != "cancel" {
+		t.Errorf("last typing call = %+v, want cancel", last)
 	}
 }
 

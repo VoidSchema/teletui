@@ -15,6 +15,11 @@ var (
 	colorOwn    = lipgloss.Color("#9ece6a")
 	colorBorder = lipgloss.Color("#3b4261")
 	colorBarBg  = lipgloss.Color("#1b2030")
+
+	colorBubbleOther = lipgloss.Color("#202838")
+	colorBubbleOwn   = lipgloss.Color("#2f4b7c")
+	colorBubbleText  = lipgloss.Color("#eef3ff")
+	colorBubbleMeta  = lipgloss.Color("#b8c2d8")
 )
 
 var (
@@ -32,6 +37,9 @@ var (
 	styleNoticeErr   = lipgloss.NewStyle().Foreground(colorBad).Bold(true)
 	styleNotice      = lipgloss.NewStyle().Foreground(colorGood)
 	styleStatusBar   = lipgloss.NewStyle().Background(colorBarBg).Foreground(colorText)
+	styleDateRule    = lipgloss.NewStyle().Foreground(colorBorder)
+	styleDateLabel   = lipgloss.NewStyle().Foreground(colorBubbleMeta)
+	styleTyping      = lipgloss.NewStyle().Foreground(colorMuted).Italic(true)
 	styleCard        = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorBorder).Padding(1, 2)
 	styleInputBox    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorBorder)
 	styleInputBoxHot = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorAccent)

@@ -110,7 +110,7 @@ func (m *Model) connLine() string {
 	case telegram.ConnConnecting:
 		return styleWarn.Render("● connecting")
 	default:
-		return styleBad.Render("● disconnected — retrying")
+		return styleBad.Render("● disconnected, retrying")
 	}
 }
 
@@ -314,63 +314,223 @@ func (m *Model) renderMessages() string {
 		parts = append(parts, styleHint.Render("Check your connection and select the chat again."))
 	}
 	if conv.loaded && len(conv.messages) == 0 && conv.err == "" {
-		parts = append(parts, styleMuted.Render("No messages yet. Say hello."))
+		parts = append(parts, styleMuted.Render("No messages yet. Type below and press Enter to send the first one."))
 	}
 
-	wrapStyle := lipgloss.NewStyle().Width(max(10, cw-2))
+	lastDay := ""
 	for i, msg := range conv.messages {
-		if i > 0 {
+		day := messageDay(msg.Date)
+		if day != "" && day != lastDay {
+			if len(parts) > 0 {
+				parts = append(parts, "")
+			}
+			parts = append(parts, renderDateSeparator(dateLabel(msg.Date), cw), "")
+			lastDay = day
+		} else if i > 0 || len(parts) > 0 {
 			parts = append(parts, "")
 		}
-		header := formatMessageHeader(msg)
-		parts = append(parts, header)
-		text := msg.Text
-		if text == "" {
-			text = "(empty message)"
+		parts = append(parts, renderMessageBubble(msg, cw)...)
+	}
+
+	if typers := m.activeTypers(m.selected); len(typers) > 0 {
+		if len(parts) > 0 {
+			parts = append(parts, "")
 		}
-		for _, line := range strings.Split(wrapStyle.Render(text), "\n") {
-			parts = append(parts, " "+line)
-		}
+		parts = append(parts, styleTyping.Render(typingLabel(typers)))
 	}
 	return strings.Join(parts, "\n")
 }
 
-func formatMessageHeader(msg telegram.Message) string {
-	name := msg.SenderName
+var typingActions = map[string][2]string{
+	"typing":          {"is typing…", "are typing…"},
+	"record_audio":    {"is recording a voice message…", "are recording voice messages…"},
+	"record_video":    {"is recording a video…", "are recording videos…"},
+	"record_round":    {"is recording a video message…", "are recording video messages…"},
+	"upload_audio":    {"is sending a voice message…", "are sending voice messages…"},
+	"upload_photo":    {"is sending a photo…", "are sending photos…"},
+	"upload_document": {"is sending a file…", "are sending files…"},
+	"upload_video":    {"is sending a video…", "are sending videos…"},
+	"upload_round":    {"is sending a video message…", "are sending video messages…"},
+	"choose_sticker":  {"is choosing a sticker…", "are choosing stickers…"},
+	"choose_contact":  {"is choosing a contact…", "are choosing contacts…"},
+	"geo_location":    {"is sharing a location…", "are sharing locations…"},
+	"game_play":       {"is playing a game…", "are playing games…"},
+	"history_import":  {"is importing history…", "are importing history…"},
+}
+
+func typingLabel(typers []typingEntry) string {
+	if len(typers) == 0 {
+		return ""
+	}
+	action := typers[0].action
+	for _, t := range typers[1:] {
+		if t.action != action {
+			action = "typing"
+			break
+		}
+	}
+	forms, ok := typingActions[action]
+	if !ok {
+		forms = typingActions["typing"]
+	}
+	verb := forms[0]
+	if len(typers) > 1 {
+		verb = forms[1]
+	}
+	return joinTypingNames(typers) + " " + verb
+}
+
+func joinTypingNames(typers []typingEntry) string {
+	switch len(typers) {
+	case 1:
+		return typers[0].senderName
+	case 2:
+		return typers[0].senderName + " and " + typers[1].senderName
+	default:
+		return fmt.Sprintf("%s, %s and %d more", typers[0].senderName, typers[1].senderName, len(typers)-2)
+	}
+}
+
+func renderDateSeparator(label string, width int) string {
+	if label == "" || width <= 0 {
+		return ""
+	}
+	text := " " + label + " "
+	if ansi.StringWidth(text) >= width {
+		return styleDateLabel.Render(truncate(label, width))
+	}
+	rem := width - ansi.StringWidth(text)
+	left := rem / 2
+	right := rem - left
+	return styleDateRule.Render(strings.Repeat("─", left)) +
+		styleDateLabel.Render(text) +
+		styleDateRule.Render(strings.Repeat("─", right))
+}
+
+func messageDay(t time.Time) string {
+	if t.IsZero() || t.Unix() <= 0 {
+		return ""
+	}
+	return t.Format("2006-01-02")
+}
+
+func dateLabel(t time.Time) string {
+	if t.IsZero() || t.Unix() <= 0 {
+		return ""
+	}
+	now := time.Now()
+	ty, tm, td := t.Date()
+	ny, nm, nd := now.Date()
+	if ty == ny && tm == nm && td == nd {
+		return "Today"
+	}
+	yesterday := now.AddDate(0, 0, -1)
+	yy, ym, yd := yesterday.Date()
+	if ty == yy && tm == ym && td == yd {
+		return "Yesterday"
+	}
+	if ty == now.Year() {
+		return t.Format("Mon, Jan 2")
+	}
+	return t.Format("Mon, Jan 2, 2006")
+}
+
+func messageTime(t time.Time) string {
+	if t.IsZero() || t.Unix() <= 0 {
+		return ""
+	}
+	return t.Format("15:04")
+}
+
+func renderMessageBubble(msg telegram.Message, cw int) []string {
+	if cw < 1 {
+		cw = 1
+	}
+	bubbleMax := cw
+	if cw >= 34 {
+		bubbleMax = cw * 3 / 4
+		if bubbleMax > 68 {
+			bubbleMax = 68
+		}
+	}
+	innerMax := max(1, bubbleMax-2)
+
+	bg := colorBubbleOther
+	nameColor := colorAccent
+	textFg := colorText
 	if msg.Out {
-		name = "You"
-	} else if name == "" {
-		name = msg.PeerTitle
+		bg = colorBubbleOwn
+		nameColor = colorOwn
+		textFg = colorBubbleText
 	}
-	if name == "" {
-		name = "Unknown"
+	nameStyle := lipgloss.NewStyle().Foreground(nameColor).Bold(true).Background(bg)
+	metaStyle := lipgloss.NewStyle().Foreground(colorBubbleMeta).Background(bg)
+	textStyle := lipgloss.NewStyle().Foreground(textFg).Background(bg)
+
+	name := "You"
+	if !msg.Out {
+		name = msg.SenderName
+		if name == "" {
+			name = msg.PeerTitle
+		}
+		if name == "" {
+			name = "Unknown"
+		}
 	}
-	nameStyle := lipgloss.NewStyle().Foreground(colorAccent).Bold(true)
-	if msg.Out {
-		nameStyle = lipgloss.NewStyle().Foreground(colorOwn).Bold(true)
-	}
-	ts := shortTime(msg.Date)
-	if !msg.Date.IsZero() && msg.Date.Unix() > 0 && ts == "" {
-		ts = msg.Date.Format("Jan 2 15:04")
-	}
-	out := nameStyle.Render(name)
-	if ts != "" {
-		out += styleHint.Render("  " + ts)
+	header := nameStyle.Render(name)
+	var meta []string
+	if ts := messageTime(msg.Date); ts != "" {
+		meta = append(meta, ts)
 	}
 	if msg.Edited {
-		out += styleHint.Render("  (edited)")
+		meta = append(meta, "(edited)")
 	}
 	if msg.ID < 0 {
-		out += styleHint.Render("  sending…")
+		meta = append(meta, "sending…")
 	}
-	return out
+	if len(meta) > 0 {
+		header += metaStyle.Render("  " + strings.Join(meta, "  "))
+	}
+	header = ansi.Truncate(header, innerMax, "…")
+
+	text := strings.ReplaceAll(msg.Text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.ReplaceAll(text, "\t", "    ")
+	if text == "" {
+		text = "(empty message)"
+	}
+	bodyLines := strings.Split(ansi.Wrap(text, innerMax, ""), "\n")
+	innerW := ansi.StringWidth(header)
+	for _, line := range bodyLines {
+		if w := ansi.StringWidth(line); w > innerW {
+			innerW = w
+		}
+	}
+	if innerW < 1 {
+		innerW = 1
+	}
+	for i, line := range bodyLines {
+		bodyLines[i] = textStyle.Render(line)
+	}
+	bubbleW := min(cw, innerW+2)
+
+	content := strings.Join(append([]string{header}, bodyLines...), "\n")
+	bubble := lipgloss.NewStyle().Background(bg).Width(bubbleW).Padding(0, 1).Render(content)
+	lines := strings.Split(bubble, "\n")
+	if msg.Out {
+		prefix := strings.Repeat(" ", max(0, cw-bubbleW))
+		for i, line := range lines {
+			lines[i] = prefix + line
+		}
+	}
+	return lines
 }
 
 func (m *Model) renderStatus(w int) string {
 	var parts []string
 	parts = append(parts, m.connLine())
 
-	chat := "—"
+	chat := "no chat"
 	if m.selected != (telegram.PeerKey{}) {
 		chat = m.peerTitle(m.selected)
 	}

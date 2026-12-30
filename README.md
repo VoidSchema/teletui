@@ -7,7 +7,7 @@ A Telegram client I can run in the terminal. It's written in Go, with [gotd/td](
 - Takes API credentials from `APP_ID` and `APP_HASH`, from a saved config, or asks for them in a setup screen on first run.
 - Signs in with your phone number, the code Telegram sends, and your two-factor password if you have one. The session is saved, so later launches go straight to the chats.
 - Shows dialogs in a sidebar with unread badges, the latest message, and timestamps. Filters switch between all chats, unread only, and channels only.
-- Renders messages with sender, time, edited marker, and wrapped text. Arrows and PgUp/PgDn scroll the chat, and going past the oldest loaded message fetches the next older page from Telegram. Media messages show as a placeholder because the message view is built for text.
+- Shows each message in its own bubble: other people's messages sit on the left with their name, yours sit on the right marked `You`, and both carry the time, edited marker, wrapped text, and date separators. Arrows and PgUp/PgDn scroll the chat, and going past the oldest loaded message fetches the next older page from Telegram. Media messages show as a placeholder because the message view is built for text.
 - Multiline composer: Enter sends, Shift+Enter starts a new line. A sent message appears right away marked `sending…` and is replaced by the server copy once Telegram confirms it.
 - Live updates arrive while the app is open: new messages, edits, dialog order, previews, and unread counts.
 - Ctrl+L logs out after confirmation, clears the cached peers and update state, and exits.

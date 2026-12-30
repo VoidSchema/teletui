@@ -16,6 +16,7 @@ type recordSink struct {
 	results chan error
 	conns   chan ConnectionState
 	msgs    chan []Message
+	typings chan TypingEvent
 	errors  chan string
 }
 
@@ -25,6 +26,7 @@ func newRecordSink() *recordSink {
 		results: make(chan error, 16),
 		conns:   make(chan ConnectionState, 16),
 		msgs:    make(chan []Message, 32),
+		typings: make(chan TypingEvent, 32),
 		errors:  make(chan string, 16),
 	}
 }
@@ -37,6 +39,7 @@ func (s *recordSink) Connection(_ context.Context, state ConnectionState) {
 	s.conns <- state
 }
 func (s *recordSink) Messages(_ context.Context, messages []Message) { s.msgs <- messages }
+func (s *recordSink) Typing(_ context.Context, event TypingEvent)    { s.typings <- event }
 func (s *recordSink) Error(_ context.Context, message string)        { s.errors <- message }
 
 // scriptedSink answers AuthPrompt callbacks from a fixed list of replies.
@@ -69,6 +72,7 @@ type testAPI struct {
 	dialogsFn func(context.Context, *tg.MessagesGetDialogsRequest) (tg.MessagesDialogsClass, error)
 	historyFn func(context.Context, *tg.MessagesGetHistoryRequest) (tg.MessagesMessagesClass, error)
 	sendFn    func(context.Context, *tg.MessagesSendMessageRequest) (tg.UpdatesClass, error)
+	typingFn  func(context.Context, *tg.MessagesSetTypingRequest) (bool, error)
 	readFn    func(context.Context, *tg.MessagesReadHistoryRequest) (*tg.MessagesAffectedMessages, error)
 	chReadFn  func(context.Context, *tg.ChannelsReadHistoryRequest) (bool, error)
 	logoutFn  func(context.Context) (*tg.AuthLoggedOut, error)
@@ -80,6 +84,7 @@ type testAPI struct {
 	dialogsCalls    int
 	historyCalls    []*tg.MessagesGetHistoryRequest
 	sendCalls       []*tg.MessagesSendMessageRequest
+	typingCalls     []*tg.MessagesSetTypingRequest
 	readCalls       []*tg.MessagesReadHistoryRequest
 	channelReadCall []*tg.ChannelsReadHistoryRequest
 	logoutCalls     int
@@ -123,6 +128,16 @@ func (a *testAPI) MessagesSendMessage(ctx context.Context, req *tg.MessagesSendM
 		return a.sendFn(ctx, req)
 	}
 	return &tg.UpdateShortSentMessage{ID: 42, Date: 1700000000, Out: true}, nil
+}
+
+func (a *testAPI) MessagesSetTyping(ctx context.Context, req *tg.MessagesSetTypingRequest) (bool, error) {
+	a.mu.Lock()
+	a.typingCalls = append(a.typingCalls, copyReq(req))
+	a.mu.Unlock()
+	if a.typingFn != nil {
+		return a.typingFn(ctx, req)
+	}
+	return true, nil
 }
 
 func (a *testAPI) MessagesReadHistory(ctx context.Context, req *tg.MessagesReadHistoryRequest) (*tg.MessagesAffectedMessages, error) {

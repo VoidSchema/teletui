@@ -40,6 +40,7 @@ type API interface {
 	MessagesGetDialogs(ctx context.Context, request *tg.MessagesGetDialogsRequest) (tg.MessagesDialogsClass, error)
 	MessagesGetHistory(ctx context.Context, request *tg.MessagesGetHistoryRequest) (tg.MessagesMessagesClass, error)
 	MessagesSendMessage(ctx context.Context, request *tg.MessagesSendMessageRequest) (tg.UpdatesClass, error)
+	MessagesSetTyping(ctx context.Context, request *tg.MessagesSetTypingRequest) (bool, error)
 	MessagesReadHistory(ctx context.Context, request *tg.MessagesReadHistoryRequest) (*tg.MessagesAffectedMessages, error)
 	ChannelsReadHistory(ctx context.Context, request *tg.ChannelsReadHistoryRequest) (bool, error)
 	AuthLogOut(ctx context.Context) (*tg.AuthLoggedOut, error)
@@ -141,6 +142,20 @@ type reqMarkRead struct {
 	peer  PeerKey
 	maxID int
 	reply chan error
+}
+
+type reqSetTyping struct {
+	ctx    context.Context
+	peer   PeerKey
+	action string
+	reply  chan error
+}
+
+type compSetTyping struct {
+	ctx   context.Context
+	peer  PeerKey
+	reply chan error
+	err   error
 }
 
 type reqLogout struct {
@@ -436,6 +451,25 @@ func (b *Bridge) MarkRead(ctx context.Context, peer PeerKey, maxID int) error {
 	}
 }
 
+// SendTyping publishes a chat activity action ("typing", "cancel", "record_audio", and similar) to peer.
+func (b *Bridge) SendTyping(ctx context.Context, peer PeerKey, action string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reply := make(chan error, 1)
+	if err := b.sendReq(ctx, reqSetTyping{ctx: ctx, peer: peer, action: action, reply: reply}); err != nil {
+		return err
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.done:
+		return ErrBridgeClosed
+	}
+}
+
 // Logout logs out the session, wipes cached peers and update state, and resets the updates manager.
 func (b *Bridge) Logout(ctx context.Context) error {
 	if ctx == nil {
@@ -516,6 +550,8 @@ func (b *Bridge) serve() {
 				a.startSend(r)
 			case reqMarkRead:
 				a.enqueueRead(r)
+			case reqSetTyping:
+				a.startTyping(r)
 			case reqLogout:
 				go func() {
 					var err error
@@ -537,6 +573,8 @@ func (b *Bridge) serve() {
 				a.finishSend(c)
 			case compRead:
 				a.finishRead(c)
+			case compSetTyping:
+				a.finishTyping(c)
 			case compLogout:
 				a.finishLogout(c)
 			}
@@ -546,6 +584,8 @@ func (b *Bridge) serve() {
 				a.handleSelf(ev)
 			case messageEvent:
 				a.handleMessage(ev)
+			case typingEvent:
+				a.handleTyping(ev)
 			}
 		case t := <-b.ticks:
 			a.handleTick(t)

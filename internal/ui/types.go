@@ -27,6 +27,16 @@ type MessagesMsg struct {
 	Messages []telegram.Message
 }
 
+// TypingMsg delivers a chat activity update from Telegram.
+type TypingMsg struct {
+	Event telegram.TypingEvent
+}
+
+// typingTickMsg expires stale typing indicators.
+type typingTickMsg struct {
+	gen int
+}
+
 // ErrorMsg reports an asynchronous bridge error to the status area.
 type ErrorMsg struct {
 	Text string
@@ -37,6 +47,7 @@ type Controller interface {
 	LoadDialogs(ctx context.Context) ([]telegram.Dialog, error)
 	LoadHistory(ctx context.Context, req telegram.HistoryRequest) (telegram.HistoryResult, error)
 	SendMessage(ctx context.Context, peer telegram.PeerKey, text string) (telegram.Message, error)
+	SendTyping(ctx context.Context, peer telegram.PeerKey, action string) error
 	MarkRead(ctx context.Context, peer telegram.PeerKey, maxID int) error
 	Logout(ctx context.Context) error
 }
