@@ -505,9 +505,8 @@ func TestTypingIndicatorShowsAndExpires(t *testing.T) {
 		Peer: peerAlice, SenderID: 2, SenderName: "Bob", Action: "typing", Active: true,
 	}})
 	plain = ansi.Strip(m.renderMessages())
-	if !strings.Contains(plain, "Alice and Bob are recording voice messages…") &&
-		!strings.Contains(plain, "Alice and Bob are typing…") {
-		t.Errorf("multi-typer indicator missing: %q", plain)
+	if !strings.Contains(plain, "Alice and Bob are typing…") {
+		t.Errorf("mixed-action multi-typer indicator missing: %q", plain)
 	}
 
 	// A cancel update removes one typer; the other stays visible.
@@ -539,6 +538,23 @@ func TestTypingIndicatorShowsAndExpires(t *testing.T) {
 	plain = ansi.Strip(m.renderMessages())
 	if strings.Contains(plain, "Bob is typing") {
 		t.Errorf("other-peer indicator leaked into chat: %q", plain)
+	}
+
+	// Long group activity labels stay inside the content width at every size.
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerAlice, SenderID: 1, SenderName: "Alexandria Montgomery", Action: "record_audio", Active: true,
+	}})
+	m.Update(TypingMsg{Event: telegram.TypingEvent{
+		Peer: peerAlice, SenderID: 2, SenderName: "Bartholomew Fitzgerald", Action: "record_audio", Active: true,
+	}})
+	for _, width := range []int{100, 44, 20} {
+		resize(t, m, width, 24)
+		cw := m.contentWidth()
+		for _, line := range strings.Split(m.renderMessages(), "\n") {
+			if w := ansi.StringWidth(line); w > cw {
+				t.Errorf("width %d: typing line width %d exceeds content width %d: %q", width, w, cw, ansi.Strip(line))
+			}
+		}
 	}
 }
 
@@ -580,37 +596,45 @@ func TestOwnTypingSentWhileComposing(t *testing.T) {
 	}
 
 	// Typing again inside the throttle window does not fire another RPC.
-	typeText(t, m, " there")
+	_, cmd = m.Update(keyOf('i'))
+	pump(t, m, cmd, 20)
 	if len(ctrl.typingCalls) != 1 {
 		t.Errorf("typing RPC repeated inside throttle window: %+v", ctrl.typingCalls)
 	}
 
-	// Sending the message resets state and fires cancel.
-	if cmd := m.submitMessage(); cmd == nil {
+	// Sending resets typing state so the next draft notifies immediately again.
+	cmd = m.submitMessage()
+	if cmd == nil {
 		t.Fatal("submitMessage returned nil command")
 	}
-	pump(t, m, nil, 1)
-	found := false
-	for _, c := range ctrl.typingCalls {
-		if c.action == "cancel" {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("no cancel after send: %+v", ctrl.typingCalls)
+	pump(t, m, cmd, 20)
+	if m.typingSent {
+		t.Error("typing state not reset after send")
 	}
 
-	// Emptying the input sends cancel as well.
-	m.setFocus(focusInput)
-	typeText(t, m, "x")
-	for range 30 {
-		m.Update(specialKey(rune(tea.KeyBackspace), 0))
+	// Emptying a draft sends a cancel action.
+	_, cmd = m.Update(keyOf('x'))
+	pump(t, m, cmd, 20)
+	if got := ctrl.typingCalls[len(ctrl.typingCalls)-1]; got.action != "typing" {
+		t.Errorf("last call after new draft = %+v, want typing", got)
 	}
-	if len(ctrl.typingCalls) < 3 {
-		t.Fatalf("expected cancel on emptied input, got %+v", ctrl.typingCalls)
+	_, cmd = m.Update(specialKey(rune(tea.KeyBackspace), 0))
+	pump(t, m, cmd, 20)
+	if len(ctrl.typingCalls) != 3 {
+		t.Fatalf("typing calls after emptying input = %+v, want typing + cancel", ctrl.typingCalls)
 	}
 	if last := ctrl.typingCalls[len(ctrl.typingCalls)-1]; last.action != "cancel" {
 		t.Errorf("last typing call = %+v, want cancel", last)
+	}
+
+	// Switching chats cancels typing for the previous peer.
+	_, cmd = m.Update(keyOf('y'))
+	pump(t, m, cmd, 20)
+	cmd = m.selectPeer(peerBob)
+	pump(t, m, cmd, 20)
+	last := ctrl.typingCalls[len(ctrl.typingCalls)-1]
+	if last.action != "cancel" || last.peer != peerAlice {
+		t.Errorf("selectPeer cancel = %+v, want cancel for %v", last, peerAlice)
 	}
 }
 

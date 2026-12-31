@@ -8,6 +8,7 @@ A Telegram client I can run in the terminal. It's written in Go, with [gotd/td](
 - Signs in with your phone number, the code Telegram sends, and your two-factor password if you have one. The session is saved, so later launches go straight to the chats.
 - Shows dialogs in a sidebar with unread badges, the latest message, and timestamps. Filters switch between all chats, unread only, and channels only.
 - Shows each message in its own bubble: other people's messages sit on the left with their name, yours sit on the right marked `You`, and both carry the time, edited marker, wrapped text, and date separators. Arrows and PgUp/PgDn scroll the chat, and going past the oldest loaded message fetches the next older page from Telegram. Media messages show as a placeholder because the message view is built for text.
+- Shows what the other side is doing while you wait: `Alice is typing…`, recording a voice message, sending a photo, and grouped forms when several people in a group are active. The line clears when the message arrives or after a few seconds without an update. Your own typing status is sent while you type and cancelled when you send, clear the box, or leave the input.
 - Multiline composer: Enter sends, Shift+Enter starts a new line. A sent message appears right away marked `sending…` and is replaced by the server copy once Telegram confirms it.
 - Live updates arrive while the app is open: new messages, edits, dialog order, previews, and unread counts.
 - Ctrl+L logs out after confirmation, clears the cached peers and update state, and exits.
@@ -184,7 +185,7 @@ A few reliability details:
 
 `make test` runs `go test ./...`. Before a change, also run `go vet ./...` and `go test -race ./...`.
 
-The suite drives the bridge through a fake Telegram API: dialog sorting and previews, history paging and limits, shared in-flight requests, read-receipt batching, send parsing, update delivery, logout, and close behavior. It also covers Store persistence and updates state, the FLOOD_WAIT middleware, the auth flow against a scripted sink, the UI model (setup, sign-in prompts, filters, focus, sending and reconciliation, scrolling, errors, logout), and config precedence and file permissions.
+The suite drives the bridge through a fake Telegram API: dialog sorting and previews, history paging and limits, shared in-flight requests, read-receipt batching, send parsing, update delivery, typing updates and setTyping calls, logout, and close behavior. It also covers Store persistence and updates state, the FLOOD_WAIT middleware, the auth flow against a scripted sink, the UI model (setup, sign-in prompts, filters, focus, sending and reconciliation, typing indicators and expiry, scrolling, errors, logout), and config precedence and file permissions.
 
 ## If something goes wrong
 

@@ -336,7 +336,7 @@ func (m *Model) renderMessages() string {
 		if len(parts) > 0 {
 			parts = append(parts, "")
 		}
-		parts = append(parts, styleTyping.Render(typingLabel(typers)))
+		parts = append(parts, styleTyping.Render(renderTypingLine(typers, cw)))
 	}
 	return strings.Join(parts, "\n")
 }
@@ -358,9 +358,9 @@ var typingActions = map[string][2]string{
 	"history_import":  {"is importing history…", "are importing history…"},
 }
 
-func typingLabel(typers []typingEntry) string {
+func typingParts(typers []typingEntry) (string, string) {
 	if len(typers) == 0 {
-		return ""
+		return "", ""
 	}
 	action := typers[0].action
 	for _, t := range typers[1:] {
@@ -377,7 +377,27 @@ func typingLabel(typers []typingEntry) string {
 	if len(typers) > 1 {
 		verb = forms[1]
 	}
-	return joinTypingNames(typers) + " " + verb
+	return joinTypingNames(typers), verb
+}
+
+// renderTypingLine truncates long name lists before the verb so the activity stays readable on narrow panes.
+func renderTypingLine(typers []typingEntry, width int) string {
+	names, verb := typingParts(typers)
+	if names == "" {
+		return ""
+	}
+	if width <= 0 {
+		width = 1
+	}
+	full := names + " " + verb
+	if ansi.StringWidth(full) <= width {
+		return full
+	}
+	budget := width - ansi.StringWidth(verb) - 1
+	if budget >= 4 {
+		return truncate(names, budget) + " " + verb
+	}
+	return truncate(full, width)
 }
 
 func joinTypingNames(typers []typingEntry) string {
